@@ -1,0 +1,23 @@
+[package]
+name = "ou-terminal"
+description = "OU Terminal - a Rust terminal for OU Linux"
+version = "0.0.1"
+edition = "2021"
+license = "MIT"
+authors = ["OU Linux"]
+
+[dependencies]
+eframe = "0.32"
+egui = "0.32"
+ou-theme = { path = "ou-theme" }
+portable-pty = "0.8"
+unicode-width = "0.2"
+vte = "0.13"
+
+[[bin]]
+name = "ou-terminal"
+path = "src/main.rs"
+
+[profile.release]
+lto = "thin"
+strip = true

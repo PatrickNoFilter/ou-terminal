@@ -1,0 +1,9 @@
+[package]
+name = "ou-theme"
+description = "OU Linux theme palette shared by the OU apps (egui)"
+version = "0.0.1"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+egui = "0.32"
