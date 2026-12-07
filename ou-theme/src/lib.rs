@@ -63,6 +63,8 @@ pub struct Palette {
     pub leaf: Color32,
     pub moss: Color32,
     pub amber: Color32,
+    /// Widget corner radius, adapted from the GTK theme's `border-radius`.
+    pub radius: u8,
 }
 
 impl Palette {
@@ -78,6 +80,7 @@ impl Palette {
             leaf: Color32::from_rgb(0x1e, 0x9b, 0xe9),
             moss: Color32::from_rgb(0x12, 0x66, 0xb8),
             amber: Color32::from_rgb(0xff, 0x8a, 0x1f),
+            radius: 6,
         }
     }
 
@@ -93,6 +96,7 @@ impl Palette {
             leaf: Color32::from_rgb(0x5f, 0xd0, 0x8a),
             moss: Color32::from_rgb(0x2e, 0x7d, 0x5b),
             amber: Color32::from_rgb(0xff, 0xc8, 0x57),
+            radius: 6,
         }
     }
 
@@ -108,6 +112,7 @@ impl Palette {
             leaf: Color32::from_rgb(0x5a, 0x8e, 0xd5),
             moss: Color32::from_rgb(0x2b, 0x4c, 0x80),
             amber: Color32::from_rgb(0xff, 0xc8, 0x57),
+            radius: 6,
         }
     }
 
@@ -169,6 +174,10 @@ impl Palette {
         v.selection.bg_fill = self.moss;
         v.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
 
+        let radius = egui::CornerRadius::same(self.radius);
+        v.window_corner_radius = radius;
+        v.menu_corner_radius = radius;
+
         for w in [
             &mut v.widgets.noninteractive,
             &mut v.widgets.inactive,
@@ -178,24 +187,30 @@ impl Palette {
         ] {
             w.bg_stroke = line;
             w.fg_stroke = fg;
+            w.corner_radius = radius;
         }
         v.widgets.noninteractive.bg_fill = self.bg;
         v.widgets.noninteractive.weak_bg_fill = self.bg;
         v.widgets.inactive.bg_fill = self.raised;
         v.widgets.inactive.weak_bg_fill = self.raised;
-        v.widgets.hovered.bg_fill = self.moss;
-        v.widgets.hovered.weak_bg_fill = self.moss;
+        v.widgets.hovered.bg_fill = mix(self.raised, self.leaf, 0.28);
+        v.widgets.hovered.weak_bg_fill = v.widgets.hovered.bg_fill;
         v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, self.leaf);
-        v.widgets.active.bg_fill = self.moss;
-        v.widgets.active.weak_bg_fill = self.moss;
+        v.widgets.active.bg_fill = mix(self.moss, self.leaf, 0.25);
+        v.widgets.active.weak_bg_fill = v.widgets.active.bg_fill;
         v.widgets.active.bg_stroke = Stroke::new(1.0_f32, self.leaf);
-        v.widgets.open.bg_fill = self.moss;
-        v.widgets.open.weak_bg_fill = self.moss;
+        v.widgets.open.bg_fill = mix(self.moss, self.leaf, 0.15);
+        v.widgets.open.weak_bg_fill = v.widgets.open.bg_fill;
         v
     }
 
     pub fn apply(&self, ctx: &egui::Context) {
-        ctx.set_visuals(self.visuals());
+        let mut style = (*ctx.style()).clone();
+        style.visuals = self.visuals();
+        style.spacing.item_spacing = egui::vec2(6.0, 5.0);
+        style.spacing.button_padding = egui::vec2(8.0, 4.0);
+        style.spacing.interact_size.y = 22.0;
+        ctx.set_style(style);
     }
 }
 
@@ -331,8 +346,34 @@ impl Palette {
             leaf,
             moss: selection,
             amber,
+            radius: parse_radius(css).unwrap_or(6),
         })
     }
+}
+
+/// Most common non-zero `border-radius` in the stylesheet (clamped to 0..=16).
+fn parse_radius(css: &str) -> Option<u8> {
+    let mut counts: HashMap<u8, usize> = HashMap::new();
+    for line in css.lines() {
+        let Some(pos) = line.find("border-radius") else {
+            continue;
+        };
+        let rest = line[pos + "border-radius".len()..].trim_start_matches([':', ' ']);
+        if let Some(token) = rest
+            .split(|c: char| !(c.is_ascii_digit() || c == '.'))
+            .find(|t| !t.is_empty())
+        {
+            if let Ok(v) = token.parse::<f32>() {
+                if v > 0.0 && v <= 16.0 {
+                    *counts.entry(v.round() as u8).or_insert(0) += 1;
+                }
+            }
+        }
+    }
+    counts
+        .into_iter()
+        .max_by_key(|(r, n)| (*n, std::cmp::Reverse(*r)))
+        .map(|(r, _)| r)
 }
 
 fn resolve_value(value: &str, defs: &HashMap<String, String>, depth: usize) -> Option<Color32> {
@@ -422,6 +463,13 @@ mod tests {
         assert_eq!(p.base, Color32::from_rgb(0x20, 0x20, 0x20));
         assert_eq!(p.raised, Color32::from_rgb(0x30, 0x30, 0x30));
         assert_eq!(p.moss, Color32::from_rgb(18, 102, 184));
+    }
+
+    #[test]
+    fn adapts_radius_from_css() {
+        let css = "@define-color bg #101010;\nbutton { border-radius: 6px; }\nentry { border-radius: 6px; }\nwindow { border-radius: 12px; }";
+        let p = Palette::from_css(css).expect("palette");
+        assert_eq!(p.radius, 6);
     }
 
     #[test]
