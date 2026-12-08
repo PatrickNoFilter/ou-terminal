@@ -85,6 +85,8 @@ pub struct Grid {
     pub cursor_visible: bool,
     pub app_cursor: bool,
     pub bracketed_paste: bool,
+    pub mouse_mode: u16,
+    pub mouse_sgr: bool,
     pub history: Vec<Vec<Cell>>,
     pub title: String,
     pub alt_screen: bool,
@@ -114,6 +116,8 @@ impl Grid {
             cursor_visible: true,
             app_cursor: false,
             bracketed_paste: false,
+            mouse_mode: 0,
+            mouse_sgr: false,
             history: Vec::new(),
             title: "OU Terminal".to_string(),
             alt_screen: false,
@@ -423,6 +427,15 @@ impl Grid {
                     }
                 }
                 2004 => self.bracketed_paste = on,
+                9 => self.mouse_mode = if on { 9 } else { 0 },
+                1000 | 1002 | 1003 => {
+                    if on {
+                        self.mouse_mode = mode;
+                    } else if self.mouse_mode == mode {
+                        self.mouse_mode = 0;
+                    }
+                }
+                1006 => self.mouse_sgr = on,
                 _ => {}
             }
         }
@@ -519,6 +532,63 @@ impl Grid {
         }
     }
 
+    /// Encode a mouse event for the terminal application, if it asked for
+    /// mouse reporting (DEC modes 9/1000/1002/1003, SGR 1006 or X10).
+    pub fn encode_mouse(
+        &self,
+        kind: MouseKind,
+        button: MouseButton,
+        col: usize,
+        row: usize,
+        shift: bool,
+        alt: bool,
+        ctrl: bool,
+    ) -> Option<Vec<u8>> {
+        if self.mouse_mode == 0 {
+            return None;
+        }
+        if kind == MouseKind::Motion && self.mouse_mode == 1000 {
+            return None;
+        }
+        let mut cb: u8 = match button {
+            MouseButton::Left => 0,
+            MouseButton::Middle => 1,
+            MouseButton::Right => 2,
+            MouseButton::WheelUp => 64,
+            MouseButton::WheelDown => 65,
+            MouseButton::None => 3,
+        };
+        match kind {
+            MouseKind::Press | MouseKind::Wheel => {}
+            MouseKind::Release => {
+                if !self.mouse_sgr {
+                    cb = 3;
+                }
+            }
+            MouseKind::Motion => cb += 32,
+        }
+        if shift {
+            cb += 4;
+        }
+        if alt {
+            cb += 8;
+        }
+        if ctrl {
+            cb += 16;
+        }
+        let x = col + 1;
+        let y = row + 1;
+        if self.mouse_sgr {
+            let final_char = if kind == MouseKind::Release { 'm' } else { 'M' };
+            Some(format!("\x1b[<{};{};{}{}", cb, x, y, final_char).into_bytes())
+        } else {
+            if x > 223 || y > 223 {
+                return None;
+            }
+            Some(vec![0x1b, b'[', b'M', 32 + cb, 32 + x as u8, 32 + y as u8])
+        }
+    }
+
     fn esc(&mut self, byte: u8) {
         self.pending_wrap = false;
         match byte {
@@ -560,6 +630,24 @@ fn extended_color(ps: &[u16]) -> Option<(TermColor, usize)> {
         }
         _ => None,
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MouseButton {
+    Left,
+    Middle,
+    Right,
+    WheelUp,
+    WheelDown,
+    None,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MouseKind {
+    Press,
+    Release,
+    Motion,
+    Wheel,
 }
 
 struct Performer<'a> {
@@ -728,6 +816,52 @@ mod tests {
         assert_eq!(t.grid.cells[0][0].ch, 'a');
         feed(&mut t, "\x1b[?1049l");
         assert_eq!(t.grid.cells[0][0].ch, 'm');
+    }
+
+    #[test]
+    fn sgr_mouse_reporting() {
+        let mut t = Terminal::new(10, 5);
+        feed(&mut t, "\x1b[?1002h\x1b[?1006h");
+        let press = t
+            .grid
+            .encode_mouse(MouseKind::Press, MouseButton::Left, 2, 1, false, false, false)
+            .unwrap();
+        assert_eq!(press, b"\x1b[<0;3;2M");
+        let release = t
+            .grid
+            .encode_mouse(MouseKind::Release, MouseButton::Left, 2, 1, false, false, false)
+            .unwrap();
+        assert_eq!(release, b"\x1b[<0;3;2m");
+        let wheel = t
+            .grid
+            .encode_mouse(MouseKind::Wheel, MouseButton::WheelUp, 0, 0, false, false, false)
+            .unwrap();
+        assert_eq!(wheel, b"\x1b[<64;1;1M");
+    }
+
+    #[test]
+    fn legacy_mouse_reporting() {
+        let mut t = Terminal::new(10, 5);
+        feed(&mut t, "\x1b[?1000h");
+        let press = t
+            .grid
+            .encode_mouse(MouseKind::Press, MouseButton::Left, 0, 0, false, false, false)
+            .unwrap();
+        assert_eq!(press, vec![0x1b, b'[', b'M', 32, 33, 33]);
+        let release = t
+            .grid
+            .encode_mouse(MouseKind::Release, MouseButton::Left, 0, 0, false, false, false)
+            .unwrap();
+        assert_eq!(release[3], 32 + 3);
+    }
+
+    #[test]
+    fn mouse_disabled_by_default() {
+        let t = Terminal::new(10, 5);
+        assert!(t
+            .grid
+            .encode_mouse(MouseKind::Press, MouseButton::Left, 0, 0, false, false, false)
+            .is_none());
     }
 
     #[test]
