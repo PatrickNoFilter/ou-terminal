@@ -289,7 +289,7 @@ impl Pane {
                     modifiers,
                 } => {
                     let hover = ctx.input(|i| i.pointer.hover_pos());
-                    let over = hover.map_or(false, |p| rect.contains(p));
+                    let over = hover.is_some_and(|p| rect.contains(p));
                     if over && self.term.grid.mouse_mode != 0 && delta.y != 0.0 {
                         let steps = match unit {
                             egui::MouseWheelUnit::Line => delta.y.abs().ceil() as i32,

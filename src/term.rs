@@ -274,7 +274,7 @@ impl Grid {
 
     fn execute(&mut self, byte: u8) {
         match byte {
-            0x0a | 0x0b | 0x0c => self.linefeed(),
+            0x0a..=0x0c => self.linefeed(),
             0x0d => {
                 self.cursor_col = 0;
                 self.pending_wrap = false;
@@ -534,6 +534,7 @@ impl Grid {
 
     /// Encode a mouse event for the terminal application, if it asked for
     /// mouse reporting (DEC modes 9/1000/1002/1003, SGR 1006 or X10).
+    #[allow(clippy::too_many_arguments)]
     pub fn encode_mouse(
         &self,
         kind: MouseKind,
