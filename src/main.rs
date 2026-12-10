@@ -46,6 +46,12 @@ fn spawn_pty(cols: usize, rows: usize) -> Option<Pty> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Selection {
+    start: (usize, usize),
+    end: (usize, usize),
+}
+
 struct Pane {
     term: Terminal,
     pty: Option<Pty>,
@@ -54,6 +60,8 @@ struct Pane {
     title: String,
     exited: bool,
     first_frame: bool,
+    selection: Option<Selection>,
+    selecting: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -87,6 +95,8 @@ impl Pane {
             title: title.clone(),
             exited: false,
             first_frame: true,
+            selection: None,
+            selecting: false,
         };
         pane.term.grid.title = title;
         if pane.pty.is_none() {
@@ -139,6 +149,90 @@ impl Pane {
         }
     }
 
+    fn abs_pos(&self, col: usize, row: usize) -> (usize, usize) {
+        let first = self.term.grid.history.len().saturating_sub(self.scroll);
+        (first + row, col)
+    }
+
+    fn line_at(&self, index: usize) -> Option<&Vec<Cell>> {
+        let history = &self.term.grid.history;
+        if index < history.len() {
+            history.get(index)
+        } else {
+            self.term.grid.cells.get(index - history.len())
+        }
+    }
+
+    fn selection_range(&self) -> Option<((usize, usize), (usize, usize))> {
+        let sel = self.selection?;
+        Some(if sel.start <= sel.end {
+            (sel.start, sel.end)
+        } else {
+            (sel.end, sel.start)
+        })
+    }
+
+    fn selection_text(&self) -> String {
+        let Some(((sline, scol), (eline, ecol))) = self.selection_range() else {
+            return String::new();
+        };
+        let mut lines = Vec::new();
+        for index in sline..=eline {
+            let Some(line) = self.line_at(index) else {
+                continue;
+            };
+            let start = if index == sline { scol } else { 0 };
+            let end = if index == eline {
+                (ecol + 1).min(line.len())
+            } else {
+                line.len()
+            };
+            let text: String = line
+                .iter()
+                .enumerate()
+                .filter(|(col, cell)| *col >= start && *col < end && !cell.is_continuation())
+                .map(|(_, cell)| cell.ch)
+                .collect();
+            lines.push(text.trim_end().to_string());
+        }
+        lines.join("\n")
+    }
+
+    fn word_at(&self, (line, col): (usize, usize)) -> Selection {
+        let is_word =
+            |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | ':' | '@');
+        let Some(cells) = self.line_at(line) else {
+            return Selection {
+                start: (line, col),
+                end: (line, col),
+            };
+        };
+        if cells.is_empty() {
+            return Selection {
+                start: (line, col),
+                end: (line, col),
+            };
+        }
+        let mut start = col.min(cells.len() - 1);
+        let mut end = start;
+        if !is_word(cells[start].ch) {
+            return Selection {
+                start: (line, start),
+                end: (line, end),
+            };
+        }
+        while start > 0 && is_word(cells[start - 1].ch) {
+            start -= 1;
+        }
+        while end + 1 < cells.len() && is_word(cells[end + 1].ch) {
+            end += 1;
+        }
+        Selection {
+            start: (line, start),
+            end: (line, end),
+        }
+    }
+
     fn handle_input(
         &mut self,
         ctx: &egui::Context,
@@ -186,7 +280,12 @@ impl Pane {
                     // egui turns Ctrl(+Shift)+C into Copy: copy only when Shift
                     // is held, otherwise it is the terminal's SIGINT.
                     if ctx.input(|i| i.modifiers.shift) {
-                        ctx.copy_text(self.term.text());
+                        let selected = self.selection_text();
+                        ctx.copy_text(if selected.is_empty() {
+                            self.term.text()
+                        } else {
+                            selected
+                        });
                     } else {
                         data.push(0x03);
                     }
@@ -241,6 +340,14 @@ impl Pane {
                     }
                 }
                 egui::Event::PointerMoved(pos) => {
+                    if rect.contains(pos) && self.selecting {
+                        let (col, row) = cell_at(pos, rect, cw, lh, self.last_grid);
+                        let at = self.abs_pos(col, row);
+                        if let Some(sel) = &mut self.selection {
+                            sel.end = at;
+                        }
+                        continue;
+                    }
                     if rect.contains(pos) && self.term.grid.mouse_mode != 0 {
                         let mode = self.term.grid.mouse_mode;
                         let any_button = ctx.input(|i| i.pointer.any_down());
@@ -268,6 +375,28 @@ impl Pane {
                     modifiers,
                 } => {
                     if rect.contains(pos) {
+                        let primary = button == egui::PointerButton::Primary;
+                        let can_select =
+                            primary && (self.term.grid.mouse_mode == 0 || modifiers.shift);
+                        if can_select {
+                            let (col, row) = cell_at(pos, rect, cw, lh, self.last_grid);
+                            let at = self.abs_pos(col, row);
+                            if pressed {
+                                let double = ctx.input(|i| {
+                                    i.pointer.button_double_clicked(egui::PointerButton::Primary)
+                                });
+                                if double {
+                                    self.selection = Some(self.word_at(at));
+                                    self.selecting = false;
+                                } else {
+                                    self.selection = Some(Selection { start: at, end: at });
+                                    self.selecting = true;
+                                }
+                            } else {
+                                self.selecting = false;
+                            }
+                            continue;
+                        }
                         let b = match button {
                             egui::PointerButton::Primary => MouseButton::Left,
                             egui::PointerButton::Middle => MouseButton::Middle,
@@ -334,6 +463,8 @@ impl Pane {
         }
         if !data.is_empty() {
             self.scroll = 0;
+            self.selection = None;
+            self.selecting = false;
             if self.exited && self.pty.is_none() && data == b"\r" {
                 self.restart();
             } else {
@@ -390,6 +521,7 @@ impl Pane {
         let top = response.rect.top();
 
         {
+            let selection = self.selection_range();
             let grid = &self.term.grid;
             let history_len = grid.history.len();
             let start = history_len.saturating_sub(self.scroll);
@@ -438,6 +570,22 @@ impl Pane {
                             CornerRadius::ZERO,
                             bg,
                         );
+                    }
+                }
+                if let Some(((sline, scol), (eline, ecol))) = selection {
+                    if idx >= sline && idx <= eline {
+                        let start = if idx == sline { scol } else { 0 };
+                        let end = if idx == eline { (ecol + 1).min(n) } else { n };
+                        for col in start..end {
+                            painter.rect_filled(
+                                Rect::from_min_size(
+                                    Pos2::new(left + col as f32 * cw, y),
+                                    Vec2::new(cw, lh),
+                                ),
+                                CornerRadius::ZERO,
+                                Color32::from_rgba_unmultiplied(90, 142, 213, 120),
+                            );
+                        }
                     }
                 }
                 // underlines are rare, draw them separately
@@ -655,7 +803,12 @@ impl eframe::App for OuTerminal {
                         .on_hover_text("Copy the visible text")
                         .clicked()
                     {
-                        ui.ctx().copy_text(pane.term.text());
+                        let selected = pane.selection_text();
+                        ui.ctx().copy_text(if selected.is_empty() {
+                            pane.term.text()
+                        } else {
+                            selected
+                        });
                     }
                     ui.add(
                         egui::Slider::new(&mut font_size, 9.0..=28.0)
