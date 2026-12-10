@@ -182,6 +182,16 @@ impl Pane {
                         data.extend_from_slice(b"\x1b[201~");
                     }
                 }
+                egui::Event::Copy => {
+                    // egui turns Ctrl(+Shift)+C into Copy: copy only when Shift
+                    // is held, otherwise it is the terminal's SIGINT.
+                    if ctx.input(|i| i.modifiers.shift) {
+                        ctx.copy_text(self.term.text());
+                    } else {
+                        data.push(0x03);
+                    }
+                }
+                egui::Event::Cut => data.push(0x18),
                 egui::Event::Key {
                     key,
                     physical_key: _,
