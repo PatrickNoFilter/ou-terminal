@@ -296,6 +296,60 @@ pub fn from_gtk_theme(name: &str) -> Palette {
     ThemeKind::from_gtk_name(name).palette()
 }
 
+/// Polls the deployed GTK theme in the background so running apps follow
+/// day/night switches without a restart.
+pub struct ThemeWatcher {
+    tx: std::sync::mpsc::Sender<Palette>,
+    rx: std::sync::mpsc::Receiver<Palette>,
+    busy: bool,
+    last: std::time::Instant,
+}
+
+impl ThemeWatcher {
+    pub fn new() -> Self {
+        let (tx, rx) = std::sync::mpsc::channel();
+        Self {
+            tx,
+            rx,
+            busy: false,
+            last: std::time::Instant::now(),
+        }
+    }
+
+    /// Returns a new palette when the deployed theme changed.
+    pub fn poll(&mut self) -> Option<Palette> {
+        let mut latest = None;
+        loop {
+            match self.rx.try_recv() {
+                Ok(palette) => {
+                    self.busy = false;
+                    latest = Some(palette);
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.busy = false;
+                    break;
+                }
+            }
+        }
+        if !self.busy && self.last.elapsed().as_secs() >= 8 {
+            self.busy = true;
+            self.last = std::time::Instant::now();
+            let tx = self.tx.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(detect());
+            });
+        }
+        latest
+    }
+}
+
+impl Default for ThemeWatcher {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Palette {
     /// Read the deployed desktop theme (GTK theme name -> gtk.css palette).
     pub fn detect() -> Palette {

@@ -68,7 +68,7 @@ enum TabAction {
 
 struct OuTerminal {
     palette: Palette,
-    was_focused: bool,
+    theme_watch: ou_theme::ThemeWatcher,
     panes: Vec<Pane>,
     active: usize,
     font_size: f32,
@@ -527,7 +527,7 @@ impl OuTerminal {
         palette.apply(&cc.egui_ctx);
         Self {
             palette,
-            was_focused: true,
+            theme_watch: ou_theme::ThemeWatcher::new(),
             panes: vec![Pane::new(100, 30, 1)],
             active: 0,
             font_size: 14.0,
@@ -586,12 +586,12 @@ impl OuTerminal {
 
 impl eframe::App for OuTerminal {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        let focused = ctx.input(|i| i.focused);
-        if focused && !self.was_focused {
-            self.palette = Palette::detect();
-            self.palette.apply(ctx);
+        if let Some(palette) = self.theme_watch.poll() {
+            if palette.bg != self.palette.bg {
+                self.palette = palette;
+                self.palette.apply(ctx);
+            }
         }
-        self.was_focused = focused;
 
         let mut got_data = false;
         for pane in &mut self.panes {
