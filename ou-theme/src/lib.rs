@@ -247,6 +247,12 @@ pub fn system_theme_name() -> String {
             return v.trim().to_string();
         }
     }
+    if let Ok(v) = std::env::var("GTK_THEME") {
+        let v = v.split(':').next().unwrap_or("").trim();
+        if !v.is_empty() {
+            return v.to_string();
+        }
+    }
     if let Some(s) = command_output(
         "xfconf-query",
         &["-c", "xsettings", "-p", "/Net/ThemeName"],
@@ -259,7 +265,74 @@ pub fn system_theme_name() -> String {
     ) {
         return s.trim_matches('\'').to_string();
     }
+    if let Some(s) = ou_desktop_theme() {
+        return s;
+    }
+    // last resort: the per-user GTK settings file
+    if let Some(home) = std::env::var_os("HOME") {
+        let path = PathBuf::from(home).join(".config/gtk-3.0/settings.ini");
+        if let Ok(text) = std::fs::read_to_string(path) {
+            for line in text.lines() {
+                if let Some(value) = line.trim().strip_prefix("gtk-theme-name=") {
+                    return value.trim().to_string();
+                }
+            }
+        }
+    }
     String::new()
+}
+
+fn json_string(text: &str, key: &str) -> Option<String> {
+    let pos = text.find(&format!("\"{key}\""))?;
+    let rest = &text[pos + key.len() + 2..];
+    let rest = &rest[rest.find(':')? + 1..];
+    let rest = &rest[rest.find('"')? + 1..];
+    let end = rest.find('"')?;
+    Some(rest[..end].to_string())
+}
+
+fn in_window(now: u32, start: u32, end: u32) -> bool {
+    if start <= end {
+        now >= start && now < end
+    } else {
+        now >= start || now < end
+    }
+}
+
+fn parse_hhmm(value: &str) -> Option<u32> {
+    let (h, m) = value.trim().split_once(':')?;
+    Some(h.parse::<u32>().ok()? * 60 + m.parse::<u32>().ok()?)
+}
+
+fn local_minutes() -> Option<u32> {
+    let out = std::process::Command::new("date").arg("+%H:%M").output().ok()?;
+    parse_hhmm(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// The theme OU Desktop itself is using, from its config (works without
+/// xfconf/gsettings, e.g. on the live ISO).
+pub fn ou_desktop_theme() -> Option<String> {
+    let home = std::env::var_os("HOME")?;
+    ou_desktop_theme_from(std::path::Path::new(&home))
+}
+
+fn ou_desktop_theme_from(home: &std::path::Path) -> Option<String> {
+    let path = home.join(".config/ou-desktop/config.json");
+    let text = std::fs::read_to_string(path).ok()?;
+    let day = json_string(&text, "theme_day").unwrap_or_else(|| "OU-Utopia".to_string());
+    let night =
+        json_string(&text, "theme_night").unwrap_or_else(|| "Canopy-City-Blue".to_string());
+    match json_string(&text, "mode").unwrap_or_else(|| "day".to_string()).as_str() {
+        "night" => Some(night),
+        "schedule" => {
+            let start = json_string(&text, "night_start").unwrap_or_else(|| "19:00".to_string());
+            let end = json_string(&text, "night_end").unwrap_or_else(|| "06:00".to_string());
+            let now = local_minutes()?;
+            let (a, b) = (parse_hhmm(&start)?, parse_hhmm(&end)?);
+            Some(if in_window(now, a, b) { night } else { day })
+        }
+        _ => Some(day),
+    }
 }
 
 /// Detect the palette of the deployed desktop theme.
@@ -537,6 +610,28 @@ mod tests {
         assert_eq!(parse_color("#11223344"), Some(Color32::from_rgb(0x11, 0x22, 0x33)));
         assert_eq!(parse_color("rgb(1, 2, 3)"), Some(Color32::from_rgb(1, 2, 3)));
         assert_eq!(parse_color("nonsense"), None);
+    }
+
+    #[test]
+    fn reads_ou_desktop_config() {
+        let dir = std::env::temp_dir().join(format!("ou-theme-test-{}", std::process::id()));
+        let cfg = dir.join(".config/ou-desktop");
+        std::fs::create_dir_all(&cfg).unwrap();
+        std::fs::write(
+            cfg.join("config.json"),
+            r#"{"appearance": {"mode": "night", "theme_day": "OU-Utopia", "theme_night": "Canopy-City-Blue"}}"#,
+        )
+        .unwrap();
+        assert_eq!(ou_desktop_theme_from(&dir).as_deref(), Some("Canopy-City-Blue"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn night_window_wraps_midnight() {
+        assert!(in_window(22 * 60, 19 * 60, 6 * 60));
+        assert!(in_window(2 * 60, 19 * 60, 6 * 60));
+        assert!(!in_window(12 * 60, 19 * 60, 6 * 60));
+        assert!(in_window(10 * 60, 8 * 60, 17 * 60));
     }
 
     #[test]
