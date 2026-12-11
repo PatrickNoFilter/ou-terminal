@@ -13,10 +13,16 @@ ou-theme = { path = "ou-theme" }
 portable-pty = "0.8"
 unicode-width = "0.2"
 vte = "0.13"
+gtk = "0.18"
+pangocairo = "0.18"
 
 [[bin]]
 name = "ou-terminal"
 path = "src/main.rs"
+
+[[bin]]
+name = "ou-terminal-gtk"
+path = "src/bin/ou-terminal-gtk.rs"
 
 [profile.release]
 lto = "thin"
