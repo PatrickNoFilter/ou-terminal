@@ -13,6 +13,7 @@ City Blue automatically.
 - Wide (CJK) characters, scrollback history, alternate screen
 - Bracketed paste, application cursor keys, mouse-wheel history
 - Resizable grid with the PTY kept in sync
+- Multiple tabs: `Ctrl+Shift+T` new, `Ctrl+Shift+W` close, `Ctrl+Tab` cycle
 - Pure black terminal background, OU-themed chrome
 - Copy the visible text, clear, font size control
 - No GTK development packages needed - egui/eframe only

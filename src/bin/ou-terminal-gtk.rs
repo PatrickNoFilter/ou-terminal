@@ -21,7 +21,7 @@ use std::time::Duration;
 use gtk::prelude::*;
 use gtk::{
     gdk, glib, pango, Application, ApplicationWindow, Box as GtkBox, Button, DrawingArea,
-    HeaderBar, Label, Notebook, Orientation,
+    HeaderBar, Notebook, Orientation,
 };
 
 use pty::{Pty, PtyMsg};
@@ -204,8 +204,7 @@ impl Pane {
     }
 }
 
-fn colors_of(cell: &Cell) -> ((f64, f64, f64), (f64, f64, f64)) {
-    let fg = color_of(cell.fg, cell.bold);
+fn colors_of(cell: &Cell) -> ((f64, f64, f64), (f64, f64, f64)) {    let fg = color_of(cell.fg, cell.bold);
     let bg = color_of(cell.bg, false);
     if cell.inverse {
         (bg, fg)
@@ -319,7 +318,7 @@ fn draw(pane: &mut Pane, area: &DrawingArea, cr: &gtk::cairo::Context) {
 
         // underlines
         for (col, cell) in line.iter().take(n).enumerate() {
-            if cell.underline && !cell.is_continuation() {
+            if cell.underline && !cell.is_continuation() && cell.ch != ' ' {
                 let fg = color_of(cell.fg, cell.bold);
                 cr.set_source_rgb(fg.0, fg.1, fg.2);
                 cr.rectangle(col as f64 * cw, y + ch - 2.0, cw, 1.0);
@@ -474,6 +473,58 @@ fn key_to_bytes(key: gdk::keys::Key, state: gdk::ModifierType, app_cursor: bool)
     Some(seq.into_bytes())
 }
 
+/// Browser-style tab strip: the notebook's own tabs are hidden and this row
+/// shows one button per terminal, with the "+" button right after them.
+#[derive(Clone)]
+struct TabBar {
+    strip: GtkBox,
+    notebook: Notebook,
+    panes: Rc<RefCell<Vec<Rc<RefCell<Pane>>>>>,
+    titles: Rc<RefCell<Vec<String>>>,
+}
+
+fn refresh_tab_bar(bar: &TabBar) {
+    for child in bar.strip.children() {
+        bar.strip.remove(&child);
+    }
+    let current = bar.notebook.current_page().unwrap_or(0) as usize;
+    let titles = bar.titles.borrow().clone();
+    for (index, title) in titles.iter().enumerate() {
+        let item = GtkBox::new(Orientation::Horizontal, 0);
+        let select = gtk::ToggleButton::with_label(title);
+        select.set_relief(gtk::ReliefStyle::None);
+        select.set_active(index == current);
+        {
+            let bar = bar.clone();
+            select.connect_clicked(move |_| {
+                bar.notebook.set_current_page(Some(index as u32));
+            });
+        }
+        item.pack_start(&select, true, true, 0);
+
+        let close = Button::new();
+        close.set_relief(gtk::ReliefStyle::None);
+        close.set_image(Some(&gtk::Image::from_icon_name(
+            Some("window-close-symbolic"),
+            gtk::IconSize::Menu,
+        )));
+        {
+            let bar = bar.clone();
+            close.connect_clicked(move |_| {
+                if bar.notebook.n_pages() > 1 {
+                    bar.titles.borrow_mut().remove(index);
+                    bar.panes.borrow_mut().remove(index);
+                    bar.notebook.remove_page(Some(index as u32));
+                    refresh_tab_bar(&bar);
+                }
+            });
+        }
+        item.pack_start(&close, false, false, 0);
+        item.show_all();
+        bar.strip.pack_start(&item, false, false, 0);
+    }
+}
+
 fn main() {
     let app = Application::builder()
         .application_id("org.oulinux.TerminalGtk")
@@ -492,21 +543,42 @@ fn main() {
         window.set_titlebar(Some(&header));
 
         let notebook = Notebook::new();
-        notebook.set_scrollable(true);
-        notebook.connect_switch_page(|nb, _, page| {
-            if let Some(child) = nb.nth_page(Some(page)) {
-                child.grab_focus();
-            }
-        });
+        // The tab bar is drawn by hand (see TabBar) so the "+" button can sit
+        // right next to the terminal tabs.
+        notebook.set_show_tabs(false);
         let root = GtkBox::new(Orientation::Vertical, 0);
+        let tab_strip = GtkBox::new(Orientation::Horizontal, 0);
+        let tabs_holder = GtkBox::new(Orientation::Horizontal, 0);
+        tab_strip.pack_start(&tabs_holder, false, false, 0);
+        root.pack_start(&tab_strip, false, false, 0);
         root.pack_start(&notebook, true, true, 0);
         window.add(&root);
 
         let panes: Rc<RefCell<Vec<Rc<RefCell<Pane>>>>> = Rc::new(RefCell::new(Vec::new()));
+        let titles: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+        let tab_seq: Rc<RefCell<usize>> = Rc::new(RefCell::new(0));
+        let bar = TabBar {
+            strip: tabs_holder,
+            notebook: notebook.clone(),
+            panes: panes.clone(),
+            titles: titles.clone(),
+        };
+        {
+            let bar = bar.clone();
+            notebook.connect_switch_page(move |nb, _, page| {
+                if let Some(child) = nb.nth_page(Some(page)) {
+                    child.grab_focus();
+                }
+                refresh_tab_bar(&bar);
+            });
+        }
 
         let add_tab: Rc<dyn Fn()> = {
             let notebook = notebook.clone();
             let panes = panes.clone();
+            let titles = titles.clone();
+            let tab_seq = tab_seq.clone();
+            let bar = bar.clone();
             Rc::new(move || {
                 let pane = Rc::new(RefCell::new(Pane::new(80, 24)));
                 let area = DrawingArea::new();
@@ -752,34 +824,16 @@ fn main() {
                     });
                 }
 
-                let tab_label = GtkBox::new(Orientation::Horizontal, 4);
-                let title = Label::new(Some("Terminal"));
-                tab_label.pack_start(&title, true, true, 0);
-                let close = Button::new();
-                close.set_relief(gtk::ReliefStyle::None);
-                close.set_image(Some(&gtk::Image::from_icon_name(
-                    Some("window-close-symbolic"),
-                    gtk::IconSize::Menu,
-                )));
-                tab_label.pack_start(&close, false, false, 0);
-                {
-                    let notebook = notebook.clone();
-                    let panes = panes.clone();
-                    let area = area.clone();
-                    close.connect_clicked(move |_| {
-                        if let Some(index) = notebook.page_num(&area) {
-                            notebook.remove_page(Some(index));
-                            let mut list = panes.borrow_mut();
-                            if (index as usize) < list.len() {
-                                list.remove(index as usize);
-                            }
-                        }
-                    });
-                }
-                tab_label.show_all();
-
-                let index = notebook.append_page(&area, Some(&tab_label));
+                let index = notebook.append_page(&area, None::<&gtk::Label>);
+                let number = {
+                    let mut seq = tab_seq.borrow_mut();
+                    *seq += 1;
+                    *seq
+                };
+                titles.borrow_mut().push(format!("Terminal {number}"));
+                panes.borrow_mut().push(pane);
                 notebook.set_current_page(Some(index));
+                refresh_tab_bar(&bar);
                 area.grab_focus();
                 // the notebook finishes its own focus handling after this
                 // signal, so grab it again once the dust settles
@@ -788,23 +842,66 @@ fn main() {
                     area_idle.grab_focus();
                     glib::ControlFlow::Break
                 });
-                panes.borrow_mut().push(pane);
             })
         };
 
         add_tab();
 
-        let new_tab = Button::new();
-        new_tab.set_image(Some(&gtk::Image::from_icon_name(
-            Some("tab-new-symbolic"),
-            gtk::IconSize::Menu,
-        )));
-        new_tab.set_tooltip_text(Some("New tab"));
+        // Tab shortcuts, matching the egui frontend: Ctrl+Shift+T opens a
+        // tab, Ctrl+Shift+W closes the current one, Ctrl+Tab cycles.
+        // Connected on the window so it runs before the terminal sees the key.
+        {
+            let notebook = notebook.clone();
+            let panes = panes.clone();
+            let titles = titles.clone();
+            let bar = bar.clone();
+            let add_tab = add_tab.clone();
+            window.connect_key_press_event(move |_, event| {
+                use gdk::keys::constants as k;
+                let state = event.state();
+                if !state.contains(gdk::ModifierType::CONTROL_MASK) {
+                    return glib::Propagation::Proceed;
+                }
+                let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
+                match event.keyval() {
+                    k::T if shift => {
+                        add_tab();
+                        glib::Propagation::Stop
+                    }
+                    k::W if shift => {
+                        if notebook.n_pages() > 1 {
+                            if let Some(page) = notebook.current_page() {
+                                titles.borrow_mut().remove(page as usize);
+                                panes.borrow_mut().remove(page as usize);
+                                notebook.remove_page(Some(page));
+                                refresh_tab_bar(&bar);
+                            }
+                        }
+                        glib::Propagation::Stop
+                    }
+                    k::Tab | k::ISO_Left_Tab => {
+                        let pages = notebook.n_pages() as i32;
+                        if pages > 1 {
+                            let current = notebook.current_page().unwrap_or(0) as i32;
+                            let delta = if shift { -1 } else { 1 };
+                            let next = (current + delta).rem_euclid(pages);
+                            notebook.set_current_page(Some(next as u32));
+                        }
+                        glib::Propagation::Stop
+                    }
+                    _ => glib::Propagation::Proceed,
+                }
+            });
+        }
+
+        let new_tab = Button::with_label("+");
+        new_tab.set_relief(gtk::ReliefStyle::None);
+        new_tab.set_tooltip_text(Some("New tab (Ctrl+Shift+T)"));
+        tab_strip.pack_start(&new_tab, false, false, 0);
         {
             let add_tab = add_tab.clone();
             new_tab.connect_clicked(move |_| add_tab());
         }
-        header.pack_end(&new_tab);
 
         // pump every PTY
         {
